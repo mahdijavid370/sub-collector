@@ -400,7 +400,7 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
             <input type="url" id="subUrl" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://example.com/sub" style="flex:1; min-width:120px;">
             <button type="button" class="primary" id="btnFetch" style="width:auto; flex:0 1 auto;">⬇ دریافت</button>
           </div>
-          <p class="hint">⚠️ دریافت مستقیم انجام می‌شود؛ فقط اگر CORS مانع شد، از شما اجازه گرفته می‌شود تا آدرس ساب از پروکسی‌های عمومی عبور کند. اگر حساس است، متن را دستی پیست کنید.</p>
+          <p class="hint">⚠️ با زدن «دریافت»، لینک همزمان مستقیم و از چند پروکسی عمومی برای دور زدن CORS امتحان می‌شود. اگر لینک توکن حساس دارد، متن ساب را دستی پیست کنید.</p>
           <label class="sr-only" for="inputLinks">لینک‌های کانفیگ</label>
           <textarea id="inputLinks" class="input-box" placeholder="لینک‌های vless:// یا vmess:// یا ss:// یا محتوای Base64 را اینجا کپی و پِیست کنید...&#10;می‌توانید فایل متنی را هم بکشید و اینجا رها کنید." spellcheck="false"></textarea>
           <div class="input-meta">
@@ -1302,7 +1302,9 @@ function restoreTempText() {
 /* ═══════════════════════ دریافت از URL ═══════════════════════ */
 const FETCH_ROUTES = [
   { label: 'مستقیم', build: (u) => u },
-  { label: 'AllOrigins', build: (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
+  { label: 'AllOrigins', build: (u) => 'https://api.allorigins.win/get?url=' + encodeURIComponent(u) },
+  { label: 'corsproxy.link', build: (u) => 'https://corsproxy.link/?' + encodeURIComponent(u) },
+  { label: 'AllOrigins Raw', build: (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
   { label: 'CodeTabs', build: (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u) },
   { label: 'corsproxy.io', build: (u) => 'https://corsproxy.io/?' + encodeURIComponent(u) }
 ];
@@ -1311,45 +1313,73 @@ async function fetchWithTimeout(url, ms) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
-    return await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+    return await fetch(url, { signal: ctrl.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
   } finally { clearTimeout(timer); }
+}
+
+function normalizeSubUrl(value) {
+  let url = String(value || '').trim();
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  /* لینک صفحه GitHub را به Raw تبدیل کن */
+  url = url.replace(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\//i, 'https://raw.githubusercontent.com/$1/$2/');
+  return url;
+}
+
+function unwrapFetchedText(text) {
+  let out = String(text || '').trim();
+  try {
+    const json = JSON.parse(out);
+    if (json && typeof json.contents === 'string') out = json.contents;
+    else if (json && typeof json.data === 'string') out = json.data;
+  } catch (e) { /* متن معمولی یا Base64 */ }
+  return out.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').trim();
+}
+
+function fetchedTextHasConfigs(text) {
+  const clean = unwrapFetchedText(text);
+  if (!clean || /^<(!doctype|html)/i.test(clean)) return false;
+  if (extractConfigUris(resolveInput(clean)).length) return true;
+  /* کانفیگ JSON واحد Xray/Sing-Box هم معتبر است */
+  try {
+    const json = JSON.parse(clean);
+    return !!(json && (Array.isArray(json.outbounds) || Array.isArray(json.proxies)));
+  } catch (e) { return false; }
+}
+
+async function tryFetchRoute(route, url) {
+  const res = await fetchWithTimeout(route.build(url), 18000);
+  if (!res.ok) throw new Error(route.label + ' HTTP ' + res.status);
+  const text = unwrapFetchedText((await res.text()).slice(0, 5 * 1024 * 1024));
+  if (!fetchedTextHasConfigs(text)) throw new Error(route.label + ' empty');
+  return { route, text };
 }
 
 async function handleFetch() {
   const input = $('subUrl');
   const btn = $('btnFetch');
-  const url = (input.value || '').trim();
+  const url = normalizeSubUrl(input.value);
   if (!url) { toast('آدرس ساب‌اسکریپشن خالی است', 'warn'); input.focus(); return; }
-  if (!/^https?:\/\//i.test(url)) { toast('آدرس باید با http:// یا https:// شروع شود', 'warn'); return; }
+  input.value = url;
 
   const idle = btn.textContent;
   btn.disabled = true;
-  let ok = false;
+  btn.innerHTML = '<span class="spin" aria-hidden="true"></span>در حال دریافت...';
 
-  for (let i = 0; i < FETCH_ROUTES.length && !ok; i++) {
-    if (i === 1 && !window.confirm('دریافت مستقیم ممکن نشد. آدرس ساب (که ممکن است توکن داشته باشد) برای عبور از CORS به پروکسی‌های عمومی AllOrigins، CodeTabs و corsproxy.io ارسال شود؟')) break;
-    const route = FETCH_ROUTES[i];
-    btn.innerHTML = '<span class="spin" aria-hidden="true"></span>' + escHtml(route.label + ' (' + faNum(i + 1) + '/' + faNum(FETCH_ROUTES.length) + ')');
-    try {
-      const res = await fetchWithTimeout(route.build(url), 9000);
-      if (!res.ok) continue;
-      const text = (await res.text()).slice(0, 5 * 1024 * 1024);
-      const trimmed = (text || '').trim();
-      const looksLikeHtml = /^<(!doctype|html)/i.test(trimmed);
-      if (trimmed.length > 10 && !looksLikeHtml && extractConfigUris(resolveInput(text)).length) {
-        $('inputLinks').value = text;
-        tempFetchedText = text;
-        if (saveTempText(text)) startTempTimer();
-        analyzeInput();
-        toast('ساب‌اسکریپشن از مسیر «' + route.label + '» دریافت شد', 'ok');
-        ok = true;
-      }
-    } catch (e) { /* مسیر بعدی */ }
+  try {
+    /* همه مسیرها همزمان؛ اولین پاسخ معتبر برنده است */
+    const result = await Promise.any(FETCH_ROUTES.map((route) => tryFetchRoute(route, url)));
+    $('inputLinks').value = result.text;
+    tempFetchedText = result.text;
+    if (saveTempText(result.text)) startTempTimer();
+    analyzeInput();
+    toast('ساب‌اسکریپشن از مسیر «' + result.route.label + '» دریافت شد: ' + faNum(nodes.length) + ' کانفیگ', 'ok');
+  } catch (e) {
+    toast('دریافت از لینک ممکن نشد؛ لینک را بررسی کنید یا متن ساب را دستی پیست کنید.', 'err');
+  } finally {
+    btn.textContent = idle;
+    btn.disabled = false;
   }
-
-  if (!ok) toast('دریافت از همه مسیرها ناموفق بود. متن ساب را دستی پیست کنید.', 'err');
-  btn.textContent = idle;
-  btn.disabled = false;
 }
 
 /* ═══════════════════════ پیست و Drag & Drop ═══════════════════════ */
