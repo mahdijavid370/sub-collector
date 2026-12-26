@@ -456,7 +456,7 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
                   </select>
                 </label>
                 <label class="fld">فاصله زمانی تست
-                  <select id="obsInterval"><option value="15s" selected>۱۵ ثانیه</option><option value="1m">۱ دقیقه</option><option value="3m">۳ دقیقه</option><option value="5m">۵ دقیقه</option></select>
+                  <select id="obsInterval"><option value="15s">۱۵ ثانیه</option><option value="1m" selected>۱ دقیقه (پایدارتر)</option><option value="3m">۳ دقیقه</option><option value="5m">۵ دقیقه</option></select>
                 </label>
               </div>
             </div>
@@ -484,7 +484,7 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
                 <label class="opt"><span class="switch"><input type="checkbox" id="swMptcp"><span class="slider"></span></span>MPTCP (ترکیب وای‌فای + دیتا)</label>
               </div>
               <div class="setting-row" style="margin-top:10px;">
-                <label class="opt"><span class="switch"><input type="checkbox" id="swKeepAlive"><span class="slider"></span></span>Keep-Alive (جلوگیری از قطع شدن)</label>
+                <label class="opt"><span class="switch"><input type="checkbox" id="swKeepAlive" checked><span class="slider"></span></span>Keep-Alive (جلوگیری از قطع شدن)</label>
                 <label class="fld">بافر هر اتصال
                   <select id="bufferSel">
                     <option value="0" selected>پیش‌فرض Xray</option>
@@ -512,6 +512,9 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
               </div>
               <div class="setting-row">
                 <label class="fld" style="margin-top:10px;">پیشوند گره‌ها<input type="text" id="prefix" value="proxy-" dir="ltr" autocomplete="off"></label>
+                <label class="fld" style="margin-top:10px;">حداکثر گره در خروجی Xray
+                  <select id="maxNodes"><option value="10">۱۰ گره (پایدارتر)</option><option value="20" selected>۲۰ گره (پیشنهادی)</option><option value="30">۳۰ گره</option><option value="0">همه گره‌ها</option></select>
+                </label>
               </div>
               <div class="setting-row" style="margin-top:10px;">
                 <label class="opt"><span class="switch"><input type="checkbox" id="swMux"><span class="slider"></span></span>MUX (ترکیب مسیرها)</label>
@@ -1443,7 +1446,7 @@ function wireDragDrop() {
 function getSettings() {
   const interval = $('obsInterval').value || '3m';
   return {
-    prefix: ($('prefix').value.trim() || 'proxy-'),
+    prefix: ($('prefix').value.trim() || 'proxy-'), maxNodes: clampInt($('maxNodes').value, 0, 500, 20),
     mux: $('swMux').checked,
     allowInsecure: $('swInsecure').checked,
     dns: DNS_PRESETS[$('dnsPreset').value] || DNS_PRESETS.Cloudflare,
@@ -1487,6 +1490,7 @@ function normalizeCleanIp(value) {
 }
 
 function buildXray(list, s) {
+  if (s.maxNodes > 0) list = list.slice(0, s.maxNodes);
   const rules = [];
   if (s.routing.blockQuic) rules.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
   if (s.routing.directPrivate) {
@@ -1574,6 +1578,7 @@ function buildXray(list, s) {
   const cfg = {
     remarks: 'V⇢X Config',
     log: { loglevel: 'warning' },
+    dns: { servers: [s.dns[0] || '1.1.1.1', s.dns[1] || '1.0.0.1'], queryStrategy: 'UseIPv4', disableCache: false, disableFallback: false },
     inbounds: [
       { tag: 'socks-in', listen: '127.0.0.1', port: s.inbound.socksPort, protocol: 'socks', settings: { auth: 'noauth', udp: true, userLevel: 8 }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } },
       { tag: 'http-in', listen: '127.0.0.1', port: s.inbound.httpPort, protocol: 'http', settings: { userLevel: 8 }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } }
@@ -1582,7 +1587,7 @@ function buildXray(list, s) {
       { protocol: 'freedom', settings: { domainStrategy: 'UseIP' }, tag: 'direct' },
       { protocol: 'blackhole', settings: { response: { type: 'http' } }, tag: 'block' }
     ]),
-    observatory: { subjectSelector: [s.prefix], probeURL: s.obs.probe, probeInterval: s.obs.interval, enableConcurrency: true },
+    observatory: { subjectSelector: [s.prefix], probeURL: s.obs.probe, probeInterval: s.obs.interval, enableConcurrency: false },
     routing: {
       domainStrategy: 'AsIs',
       balancers: [{ tag: 'proxy-round', selector: [s.prefix], fallbackTag: outbounds.length ? outbounds[0].tag : 'direct', strategy: { type: s.obs.strategy } }],
