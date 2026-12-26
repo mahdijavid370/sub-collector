@@ -1,0 +1,15 @@
+{
+  "sources_total": 1,
+  "sources_ok": 1,
+  "sources_failed": 0,
+  "raw_links": 27,
+  "invalid_links": 3,
+  "duplicates_removed": 0,
+  "total": 24,
+  "by_protocol": {
+    "trojan": 12,
+    "vless": 12
+  },
+  "xray_nodes_in_final_sub": 24,
+  "generated_at_utc": "2026-12-26T19:09:58Z"
+}

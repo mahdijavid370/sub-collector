@@ -1,0 +1,8 @@
+# A local copy of the SUB_URLS GitHub secret must never be committed.
+/SUB_URLS
+__pycache__/
+*.py[cod]
+.sub-collector-*/
+
+# Locally benchmarked profiles can contain private node credentials.
+/final_sub.fast.txt
