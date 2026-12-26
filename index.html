@@ -513,7 +513,7 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
               <div class="setting-row">
                 <label class="fld" style="margin-top:10px;">پیشوند گره‌ها<input type="text" id="prefix" value="proxy-" dir="ltr" autocomplete="off"></label>
                 <label class="fld" style="margin-top:10px;">حداکثر گره در خروجی Xray
-                  <select id="maxNodes"><option value="10" selected>۱۰ گره (پیشنهادی)</option><option value="20">۲۰ گره</option><option value="30">۳۰ گره</option><option value="0">همه گره‌ها</option></select>
+                  <select id="maxNodes"><option value="10">۱۰ گره</option><option value="20">۲۰ گره</option><option value="30">۳۰ گره</option><option value="0" selected>همه گره‌ها (مثل sub-collector1)</option></select>
                 </label>
               </div>
               <div class="setting-row" style="margin-top:10px;">
@@ -1490,114 +1490,102 @@ function normalizeCleanIp(value) {
 }
 
 function buildXray(list, s) {
-  if (s.maxNodes > 0) list = list.slice(0, s.maxNodes);
-  const rules = [];
-  if (s.routing.blockQuic) rules.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
-  if (s.routing.directPrivate) {
-    rules.push({ type: 'field', ip: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'], outboundTag: 'direct' });
-  }
-  if (s.routing.directIR) rules.push({ type: 'field', domain: ['domain:ir'], outboundTag: 'direct' });
-  if (s.obs.enabled) rules.push({ type: 'field', network: 'tcp,udp', balancerTag: 'proxy-round' });
-  else if (list.length) rules.push({ type: 'field', network: 'tcp,udp', outboundTag: s.prefix + '1' });
-
-  const primaryDns = s.dns[0] || '1.1.1.1';
+  /* دقیقاً همان قالب final_sub در sub-collector1:
+     ساده، بدون DNS داخلی و بدون geo، با observatory کلاسیک و leastPing. */
   const cleanIp = s.perf.cleanIp;
-
-  const levelPolicy = { connIdle: 300, downlinkOnly: 1, handshake: 4, uplinkOnly: 1 };
-  /* bufferSize در لایه conf بر حسب کیلوبایت است؛ بافر بزرگ‌تر = توان بیشتر روی لینک پرتأخیر */
-  if (s.perf.bufferKb > 0) levelPolicy.bufferSize = s.perf.bufferKb;
-
-  /* با Clean IP به لبه سریع وصل می‌شویم ولی SNI/Host همان دامنه اصلی می‌ماند */
   const addr = (n) => (cleanIp && n.security === 'tls' && ['ws','httpupgrade','xhttp','h2','http'].includes(n.network) ? cleanIp : n.address);
-  const sniOf = (n) => n.sni || n.host || n.address;
+  const maxNodes = s.maxNodes > 0 ? s.maxNodes : 300;
+  const outbounds = [];
 
-  const sockopt = {};
-  if (s.perf.tfo) sockopt.tcpFastOpen = true;
-  if (s.perf.mptcp) sockopt.tcpMptcp = true;
-  if (s.perf.keepAlive) { sockopt.tcpKeepAliveIdle = 60; sockopt.tcpKeepAliveInterval = 30; }
-  const hasSockopt = Object.keys(sockopt).length > 0;
-
-  const outbounds = list.map((n, i) => {
-    const ob = {
-      protocol: n.proto,
-      settings: { address: addr(n), port: n.port, level: 8 },
-      streamSettings: { network: n.network || 'tcp', security: n.security || 'none' },
-      tag: s.prefix + (i + 1)
-    };
-    if (hasSockopt) ob.streamSettings.sockopt = Object.assign({}, sockopt);
-    if ((n.proto === 'vless' || n.proto === 'vmess') && s.mux) {
-      ob.settings.multiplex = { enabled: true, concurrency: 8 };
+  for (const n of list) {
+    if (outbounds.length >= maxNodes) break;
+    const tag = 'proxy-' + String(outbounds.length + 1).padStart(3, '0') + '-' + n.proto;
+    const network = ({ raw: 'tcp', websocket: 'ws', splithttp: 'xhttp' })[n.network] || n.network || 'tcp';
+    const stream = { network: ['tcp','ws','grpc','xhttp','httpupgrade','kcp','http'].includes(network) ? network : 'tcp' };
+    const hostHeader = n.host || '';
+    if (stream.network === 'ws') {
+      stream.wsSettings = { path: n.path || '/' };
+      if (hostHeader) stream.wsSettings.headers = { Host: hostHeader };
+    } else if (stream.network === 'grpc') {
+      stream.grpcSettings = { serviceName: n.serviceName || '', multiMode: !!(n.params && n.params.mode === 'multi') };
+    } else if (stream.network === 'xhttp') {
+      stream.xhttpSettings = { path: n.path || '/', mode: n.mode || 'auto' };
+      if (hostHeader) stream.xhttpSettings.host = hostHeader;
+    } else if (stream.network === 'httpupgrade') {
+      stream.httpupgradeSettings = { path: n.path || '/' };
+      if (hostHeader) stream.httpupgradeSettings.host = hostHeader;
+    } else if (stream.network === 'http') {
+      stream.httpSettings = { path: n.path || '/', host: hostHeader.split(',').map((x) => x.trim()).filter(Boolean) };
+    } else if (stream.network === 'kcp') {
+      stream.kcpSettings = { mtu: 1350, tti: 50, uplinkCapacity: 12, downlinkCapacity: 100, congestion: false, readBufferSize: 2, writeBufferSize: 2, header: { type: n.headerType || 'none' }, seed: (n.params && n.params.seed) || '' };
     }
+    const sni = n.sni || hostHeader || n.address;
+    if (n.security === 'tls') {
+      stream.security = 'tls';
+      stream.tlsSettings = { serverName: sni, fingerprint: n.fp || 'chrome' };
+      if (n.alpn && n.alpn.length) stream.tlsSettings.alpn = n.alpn;
+    } else if (n.security === 'reality') {
+      stream.security = 'reality';
+      stream.realitySettings = { show: false, fingerprint: n.fp || 'chrome', serverName: sni, publicKey: n.pbk || '', shortId: n.sid || '', spiderX: n.spx || '/' };
+    }
+
+    let ob = null;
     if (n.proto === 'vless') {
-      ob.settings.id = n.uuid;
-      ob.settings.encryption = n.encryption || 'none';
-      if (n.flow) ob.settings.flow = n.flow;
+      const settings = { address: addr(n), port: n.port, id: n.uuid, level: 8, encryption: n.encryption || 'none' };
+      if (n.flow) settings.flow = n.flow;
+      ob = { tag, protocol: 'vless', settings, streamSettings: stream };
     } else if (n.proto === 'vmess') {
-      ob.settings.id = n.uuid;
-      ob.settings.alterId = n.alterId || 0;
-      ob.settings.security = n.cipher || 'auto';
+      ob = { tag, protocol: 'vmess', settings: { address: addr(n), port: n.port, id: n.uuid, alterId: n.alterId || 0, security: n.cipher || 'auto', level: 8 }, streamSettings: stream };
     } else if (n.proto === 'trojan') {
-      ob.settings.password = n.uuid;
+      const settings = { address: addr(n), port: n.port, password: n.uuid };
+      if (n.flow) settings.flow = n.flow;
+      settings.level = 8;
+      if (!stream.security) { stream.security = 'tls'; stream.tlsSettings = { serverName: sni, fingerprint: n.fp || 'chrome' }; }
+      ob = { tag, protocol: 'trojan', settings, streamSettings: stream };
     } else if (n.proto === 'ss') {
-      ob.settings.method = n.method;
-      ob.settings.password = n.uuid;
-      if (n.plugin) {
-        const [pluginName, ...pluginRest] = n.plugin.split(';');
-        ob.settings.plugin = pluginName;
-        if (pluginRest.length) ob.settings.pluginOpts = pluginRest.join(';');
-      }
+      if (n.plugin) continue;
+      ob = { tag, protocol: 'shadowsocks', settings: { address: addr(n), port: n.port, method: n.method, password: n.uuid, uot: true, level: 8 }, streamSettings: { network: 'tcp' } };
     }
-    if (n.security === 'reality') {
-      ob.streamSettings.realitySettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', publicKey: n.pbk };
-      if (n.sid) ob.streamSettings.realitySettings.shortId = n.sid;
-      if (n.spx) ob.streamSettings.realitySettings.spiderX = n.spx;
-    } else if (n.security === 'tls') {
-      ob.streamSettings.tlsSettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome' };
-      if (n.alpn && n.alpn.length) ob.streamSettings.tlsSettings.alpn = n.alpn;
-    }
-    if (n.network === 'ws') ob.streamSettings.wsSettings = { host: n.host || n.sni || n.address, headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
-    else if (n.network === 'grpc') {
-      ob.streamSettings.grpcSettings = { serviceName: n.serviceName || 'grpc' };
-      if (n.params && n.params.authority) ob.streamSettings.grpcSettings.authority = n.params.authority;
-      if (n.params && /^(1|true)$/i.test(n.params.multiMode || '')) ob.streamSettings.grpcSettings.multiMode = true;
-    }
-    else if (n.network === 'tcp' && n.headerType === 'http') {
-      ob.streamSettings.tcpSettings = { header: { type: 'http', request: { version: '1.1', method: 'GET', path: [n.path || '/'], headers: { Host: [n.host || n.sni || n.address], 'User-Agent': ['Mozilla/5.0'], Accept: ['*/*'] } } } };
-    }
-    else if (n.network === 'xhttp') {
-      ob.streamSettings.xhttpSettings = { path: n.path || '/', host: n.host || n.sni || n.address };
-      if (n.mode) ob.streamSettings.xhttpSettings.mode = n.mode;
-      if (n.extra) { try { ob.streamSettings.xhttpSettings.extra = JSON.parse(n.extra); } catch (e) {} }
-    } else if (n.network === 'httpupgrade') ob.streamSettings.httpupgradeSettings = { path: n.path || '/', host: n.host || n.sni || n.address };
-    else if (n.network === 'h2' || n.network === 'http') ob.streamSettings.httpSettings = { path: n.path || '/', host: [n.host || n.sni || n.address] };
-    else if (n.network === 'kcp') ob.streamSettings.kcpSettings = { header: { type: n.headerType || 'none' } };
-      if (n.params && n.params.seed) ob.streamSettings.kcpSettings.seed = n.params.seed;
-    return ob;
-  });
+    if (ob) outbounds.push(ob);
+  }
 
-  const cfg = {
-    remarks: 'V⇢X Config',
+  const probeInterval = Math.max(15, Math.floor((outbounds.length + 1) / 2));
+  return {
+    remarks: 'javidsub Intelligent Selection',
     log: { loglevel: 'warning' },
-    inbounds: [
-      { tag: 'socks-in', listen: '127.0.0.1', port: s.inbound.socksPort, protocol: 'socks', settings: { auth: 'noauth', udp: true, userLevel: 8 }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } },
-      { tag: 'http-in', listen: '127.0.0.1', port: s.inbound.httpPort, protocol: 'http', settings: { userLevel: 8 }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } }
-    ],
+    inbounds: [{
+      tag: 'socks-in', listen: '127.0.0.1', port: 10808, protocol: 'socks',
+      settings: { auth: 'noauth', udp: true, userLevel: 8 },
+      sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true }
+    }],
     outbounds: outbounds.concat([
-      { protocol: 'freedom', settings: { domainStrategy: 'UseIP' }, tag: 'direct' },
-      { protocol: 'blackhole', settings: { response: { type: 'http' } }, tag: 'block' }
+      { tag: 'direct', protocol: 'freedom', settings: { domainStrategy: 'UseIP' } },
+      { tag: 'block', protocol: 'blackhole', settings: { response: { type: 'http' } } }
     ]),
-    observatory: { subjectSelector: [s.prefix], probeURL: s.obs.probe, probeInterval: s.obs.interval, enableConcurrency: true },
+    observatory: {
+      subjectSelector: ['proxy-'],
+      probeURL: 'https://www.gstatic.com/generate_204',
+      probeInterval: probeInterval + 's',
+      enableConcurrency: true
+    },
     routing: {
       domainStrategy: 'AsIs',
-      balancers: [{ tag: 'proxy-round', selector: [s.prefix], fallbackTag: outbounds.length ? outbounds[0].tag : 'direct', strategy: { type: s.obs.strategy } }],
-      rules
+      balancers: [{
+        tag: 'proxy-round', selector: ['proxy-'],
+        fallbackTag: outbounds.length ? outbounds[0].tag : 'direct',
+        strategy: { type: 'leastPing' }
+      }],
+      rules: [
+        { type: 'field', ip: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'], outboundTag: 'direct' },
+        { type: 'field', network: 'tcp,udp', balancerTag: 'proxy-round' }
+      ]
     },
-    policy: { levels: { '8': levelPolicy }, system: { statsOutboundDownlink: true, statsOutboundUplink: true } },
+    policy: {
+      levels: { '8': { handshake: 4, connIdle: 300, uplinkOnly: 1, downlinkOnly: 1 } },
+      system: { statsOutboundUplink: true, statsOutboundDownlink: true }
+    },
     stats: {}
   };
-
-  if (!s.obs.enabled) delete cfg.observatory;
-  return cfg;
 }
 
 const SING_RULE_SETS = {
