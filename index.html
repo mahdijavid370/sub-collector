@@ -325,6 +325,20 @@ footer.site-foot kbd { font-family: var(--font-mono); background: var(--code-bg)
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
   #canvas-bg { display: none; }
 }
+
+/* ── Modern polish ── */
+body{background-image:radial-gradient(900px 500px at 85% -10%,rgba(99,102,241,.28),transparent 60%),radial-gradient(800px 480px at 0% 0%,rgba(34,211,238,.18),transparent 55%),var(--bg-gradient)}
+.container{max-width:1320px;padding:18px 14px 110px}
+header.site-head,.card,.tpl-bar{border-radius:20px}
+.card{transition:transform var(--transition),border-color var(--transition),box-shadow var(--transition)}
+.card:hover{border-color:rgba(34,211,238,.28)}
+.brand h1{font-size:1.25rem;letter-spacing:-.02em}
+.logo{border-radius:14px}
+.tab{min-height:44px;border-radius:9px}
+.node-card{border-radius:14px}
+#toasts{bottom:96px}
+@media(max-width:700px){.container{padding:10px 8px 120px}.brand h1{font-size:1.05rem}.card-body{padding:10px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
@@ -386,7 +400,7 @@ footer.site-foot kbd { font-family: var(--font-mono); background: var(--code-bg)
             <input type="url" id="subUrl" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://example.com/sub" style="flex:1; min-width:120px;">
             <button type="button" class="primary" id="btnFetch" style="width:auto; flex:0 1 auto;">⬇ دریافت</button>
           </div>
-          <p class="hint">⚠️ دریافت از روی آدرس، متن ساب را از یک پروکسی عمومی عبور می‌دهد (برای دور زدن CORS). اگر حساس است، متن را دستی پیست کنید.</p>
+          <p class="hint">⚠️ دریافت مستقیم انجام می‌شود؛ فقط اگر CORS مانع شد، از شما اجازه گرفته می‌شود تا آدرس ساب از پروکسی‌های عمومی عبور کند. اگر حساس است، متن را دستی پیست کنید.</p>
           <label class="sr-only" for="inputLinks">لینک‌های کانفیگ</label>
           <textarea id="inputLinks" class="input-box" placeholder="لینک‌های vless:// یا vmess:// یا ss:// یا محتوای Base64 را اینجا کپی و پِیست کنید...&#10;می‌توانید فایل متنی را هم بکشید و اینجا رها کنید." spellcheck="false"></textarea>
           <div class="input-meta">
@@ -683,7 +697,7 @@ function fallbackCopy(text, onSuccess) {
 function encodeBase64Safe(str) {
   const bytes = new TextEncoder().encode(str);
   let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
   return btoa(bin);
 }
 
@@ -826,7 +840,7 @@ function parseHostPort(value) {
 
 function parseNodeLine(line) {
   try {
-    line = String(line || '').trim();
+    line = String(line || '').trim().replace(/^([A-Za-z][A-Za-z0-9+.-]*):\/\//, (m, sch) => sch.toLowerCase() + '://');
     if (!line) return { error: true };
 
     if (line.startsWith('vless://')) {
@@ -847,7 +861,7 @@ function parseNodeLine(line) {
         alpn: (p.get('alpn') || '').split(',').map((x) => x.trim()).filter(Boolean),
         flow: p.get('flow') || '',
         pbk: p.get('pbk') || '', sid: p.get('sid') || '', spx: p.get('spx') || '',
-        serviceName: p.get('serviceName') || '',
+        serviceName: p.get('serviceName') || '', encryption: p.get('encryption') || 'none', headerType: p.get('headerType') || '', mode: p.get('mode') || '', extra: p.get('extra') || '', insecure: /^(1|true)$/i.test(p.get('allowInsecure') || p.get('insecure') || ''),
         remark: decodeUriPart(u.hash.slice(1))
       };
     }
@@ -867,7 +881,7 @@ function parseNodeLine(line) {
         sni: json.sni || json.host || json.add,
         host: json.host || '',
         path: json.path || '/',
-        fp: json.fp || 'chrome',
+        fp: json.fp || 'chrome', alterId: parseInt(json.aid, 10) || 0, cipher: json.scy || 'auto', headerType: json.type || '', serviceName: (json.net === 'grpc' ? (json.path || '') : ''), insecure: !!json.allowInsecure,
         alpn: String(json.alpn || '').split(',').map((x) => x.trim()).filter(Boolean),
         remark: json.ps || ''
       };
@@ -885,7 +899,7 @@ function parseNodeLine(line) {
         security: 'tls',
         sni: p.get('sni') || u.hostname,
         path: p.get('path') || '/',
-        host: p.get('host') || '',
+        host: p.get('host') || '', serviceName: p.get('serviceName') || '', fp: p.get('fp') || 'chrome', alpn: (p.get('alpn') || '').split(',').map((x) => x.trim()).filter(Boolean), insecure: /^(1|true)$/i.test(p.get('allowInsecure') || p.get('insecure') || ''),
         remark: decodeUriPart(u.hash.slice(1))
       };
     }
@@ -896,31 +910,36 @@ function parseNodeLine(line) {
       const remark = hashIdx > -1 ? decodeUriPart(temp.slice(hashIdx + 1)) : '';
       const main = hashIdx > -1 ? temp.slice(0, hashIdx) : temp;
 
-      let method = '', password = '', serverPart = '';
-      if (main.includes('@')) {
-        const at = main.lastIndexOf('@');
-        const auth = main.slice(0, at);
-        serverPart = main.slice(at + 1);
-        const colon = auth.indexOf(':');
-        if (colon < 1) return { error: true };
-        method = decodeUriPart(auth.slice(0, colon));
-        password = decodeUriPart(auth.slice(colon + 1));
-        if (!method || !serverPart) return { error: true };
+      let method = '', password = '', serverPart = '', plugin = '';
+      const qIdx = main.indexOf('?');
+      const mainNoQuery = qIdx > -1 ? main.slice(0, qIdx) : main;
+      if (qIdx > -1) plugin = new URLSearchParams(main.slice(qIdx + 1)).get('plugin') || '';
+      const splitAuth = (auth) => {
+        let decodedAuth = auth;
+        if (!auth.includes(':')) decodedAuth = tryB64(decodeUriPart(auth)) || '';
+        const colon = decodedAuth.indexOf(':');
+        if (colon < 1) return null;
+        return [decodeUriPart(decodedAuth.slice(0, colon)), decodeUriPart(decodedAuth.slice(colon + 1))];
+      };
+      if (mainNoQuery.includes('@')) {
+        const at = mainNoQuery.lastIndexOf('@');
+        const auth = splitAuth(mainNoQuery.slice(0, at));
+        serverPart = mainNoQuery.slice(at + 1);
+        if (!auth || !serverPart) return { error: true };
+        [method, password] = auth;
       } else {
-        const decoded = tryB64(main);
+        const decoded = tryB64(mainNoQuery);
         if (!decoded || !decoded.includes('@')) return { error: true };
         const at = decoded.lastIndexOf('@');
-        const auth = decoded.slice(0, at);
+        const auth = splitAuth(decoded.slice(0, at));
         serverPart = decoded.slice(at + 1);
-        const colon = auth.indexOf(':');
-        if (colon < 1) return { error: true };
-        method = auth.slice(0, colon);
-        password = auth.slice(colon + 1);
+        if (!auth) return { error: true };
+        [method, password] = auth;
       }
 
       const hp = parseHostPort(serverPart);
       if (!hp.address || !hp.port || !method) return { error: true };
-      return { proto: 'ss', raw: line, method, uuid: password, address: hp.address, port: hp.port, remark };
+      return { proto: 'ss', raw: line, method, uuid: password, address: hp.address, port: hp.port, plugin, remark };
     }
 
     return { error: true };
@@ -985,15 +1004,18 @@ function extractConfigUris(text) {
 function resolveInput(raw) {
   if (!raw) return '';
   const source = String(raw).trim();
-  const extracted = extractConfigUris(source);
-  if (extracted.length) return extracted.join('\n');
-  const decoded = tryB64(source);
-  if (decoded) {
-    const nested = extractConfigUris(decoded);
-    if (nested.length) return nested.join('\n');
-    if (decoded.includes('://')) return decoded;
+  const found = extractConfigUris(source);
+  for (const line of source.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t.length < 20 || t.includes('://')) continue;
+    const decoded = tryB64(t);
+    if (decoded) found.push(...extractConfigUris(decoded));
   }
-  return source;
+  if (!found.length) {
+    const decoded = tryB64(source);
+    if (decoded) found.push(...extractConfigUris(decoded));
+  }
+  return found.length ? found.join('\n') : source;
 }
 
 function parseInputToNodes(text) {
@@ -1006,10 +1028,11 @@ function parseInputToNodes(text) {
   for (const ln of lines) {
     const candidate = cleanExtractedUri(ln);
     if (!candidate) continue;
-    if (seen.has(candidate)) { dup++; continue; }
+    const fpKey = candidate.split('#')[0];
+    if (seen.has(fpKey)) { dup++; continue; }
     const pr = parseNodeCached(candidate);
-    if (pr.error) { invalid++; continue; }
-    seen.add(candidate);
+    if (pr.error || !pr.uuid || !pr.address || !(pr.port >= 1 && pr.port <= 65535) || (pr.security === 'reality' && !pr.pbk)) { invalid++; seen.add(fpKey); continue; }
+    seen.add(fpKey);
     const node = Object.assign({}, pr, {
       raw: candidate,
       id: 'node_' + out.length,
@@ -1044,9 +1067,8 @@ function analyzeInput() {
   invalidCount = parsed.invalid;
   dupCount = parsed.dup;
 
-  for (const raw of [...deselected]) {
-    if (!nodes.some((n) => n.raw === raw)) deselected.delete(raw);
-  }
+  const currentRaws = new Set(nodes.map((n) => n.raw));
+  for (const raw of [...deselected]) if (!currentRaws.has(raw)) deselected.delete(raw);
 
   const sourceLineCount = rawInput.split(/\r?\n/).filter((x) => x.trim()).length;
   $('statLines').textContent = faNum(parsed.sourceLines || sourceLineCount);
@@ -1154,8 +1176,9 @@ function renderNodes() {
   if (!filtered.length) { list.appendChild(emptyState('گره‌ای مطابق فیلتر یافت نشد.')); updateSelectionUI(); return; }
 
   const frag = document.createDocumentFragment();
-  for (const n of filtered) frag.appendChild(buildNodeCard(n));
+  for (const n of filtered.slice(0, 300)) frag.appendChild(buildNodeCard(n));
   list.appendChild(frag);
+  if (filtered.length > 300) list.appendChild(emptyState('فقط ۳۰۰ گره اول نمایش داده شد؛ برای بقیه جستجو کنید. انتخاب و خروجی شامل همه گره‌هاست.'));
   updateSelectionUI();
 }
 
@@ -1304,15 +1327,16 @@ async function handleFetch() {
   let ok = false;
 
   for (let i = 0; i < FETCH_ROUTES.length && !ok; i++) {
+    if (i === 1 && !window.confirm('دریافت مستقیم ممکن نشد. آدرس ساب (که ممکن است توکن داشته باشد) برای عبور از CORS به پروکسی‌های عمومی AllOrigins، CodeTabs و corsproxy.io ارسال شود؟')) break;
     const route = FETCH_ROUTES[i];
     btn.innerHTML = '<span class="spin" aria-hidden="true"></span>' + escHtml(route.label + ' (' + faNum(i + 1) + '/' + faNum(FETCH_ROUTES.length) + ')');
     try {
       const res = await fetchWithTimeout(route.build(url), 9000);
       if (!res.ok) continue;
-      const text = await res.text();
+      const text = (await res.text()).slice(0, 5 * 1024 * 1024);
       const trimmed = (text || '').trim();
       const looksLikeHtml = /^<(!doctype|html)/i.test(trimmed);
-      if (trimmed.length > 10 && !looksLikeHtml) {
+      if (trimmed.length > 10 && !looksLikeHtml && extractConfigUris(resolveInput(text)).length) {
         $('inputLinks').value = text;
         tempFetchedText = text;
         if (saveTempText(text)) startTempTimer();
@@ -1461,7 +1485,7 @@ function buildXray(list, s) {
   if (s.perf.bufferKb > 0) levelPolicy.bufferSize = s.perf.bufferKb;
 
   /* با Clean IP به لبه سریع وصل می‌شویم ولی SNI/Host همان دامنه اصلی می‌ماند */
-  const addr = (n) => cleanIp || n.address;
+  const addr = (n) => (cleanIp && n.security === 'tls' && ['ws','httpupgrade','xhttp','h2','http'].includes(n.network) ? cleanIp : n.address);
   const sniOf = (n) => n.sni || n.host || n.address;
 
   const sockopt = {};
@@ -1472,36 +1496,48 @@ function buildXray(list, s) {
 
   const outbounds = list.map((n, i) => {
     const ob = {
-      mux: { concurrency: s.mux ? 8 : -1, enabled: !!s.mux },
       protocol: n.proto,
-      settings: {},
+      settings: { address: addr(n), port: n.port },
       streamSettings: { network: n.network || 'tcp', security: n.security || 'none' },
       tag: s.prefix + (i + 1)
     };
     if (hasSockopt) ob.streamSettings.sockopt = Object.assign({}, sockopt);
-
-    if (n.proto === 'vless') {
-      ob.settings.vnext = [{ address: addr(n), port: n.port, users: [{ encryption: 'none', id: n.uuid, level: 8 }] }];
-      if (n.flow) ob.settings.vnext[0].users[0].flow = n.flow;
-      if (n.security === 'reality') {
-        ob.streamSettings.realitySettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', publicKey: n.pbk, shortId: n.sid, spiderX: n.spx };
-      } else if (n.security === 'tls') {
-        ob.streamSettings.tlsSettings = { allowInsecure: s.allowInsecure, show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', alpn: n.alpn && n.alpn.length ? n.alpn : ['http/1.1'] };
-      }
-      if (n.network === 'ws') ob.streamSettings.wsSettings = { headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
-      else if (n.network === 'grpc') ob.streamSettings.grpcSettings = { serviceName: n.serviceName || 'grpc' };
-    } else if (n.proto === 'vmess') {
-      ob.settings.vnext = [{ address: addr(n), port: n.port, users: [{ id: n.uuid, alterId: 0, security: 'auto', level: 8 }] }];
-      if (n.security === 'tls') ob.streamSettings.tlsSettings = { serverName: sniOf(n), allowInsecure: s.allowInsecure, fingerprint: n.fp || 'chrome' };
-      if (n.network === 'ws') ob.streamSettings.wsSettings = { headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
-    } else if (n.proto === 'trojan') {
-      ob.settings.servers = [{ address: addr(n), port: n.port, password: n.uuid, level: 8 }];
-      if (n.security === 'tls') ob.streamSettings.tlsSettings = { serverName: sniOf(n), allowInsecure: s.allowInsecure, fingerprint: n.fp || 'chrome' };
-      if (n.network === 'ws') ob.streamSettings.wsSettings = { headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
-    } else if (n.proto === 'ss') {
-      ob.settings.servers = [{ address: addr(n), port: n.port, method: n.method, password: n.uuid, level: 8 }];
+    if ((n.proto === 'vless' || n.proto === 'vmess') && s.mux) {
+      ob.settings.multiplex = { enabled: true, concurrency: 8 };
     }
-
+    if (n.proto === 'vless') {
+      ob.settings.id = n.uuid;
+      ob.settings.encryption = n.encryption || 'none';
+      if (n.flow) ob.settings.flow = n.flow;
+    } else if (n.proto === 'vmess') {
+      ob.settings.id = n.uuid;
+      ob.settings.alterId = n.alterId || 0;
+      ob.settings.security = n.cipher || 'auto';
+    } else if (n.proto === 'trojan') {
+      ob.settings.password = n.uuid;
+    } else if (n.proto === 'ss') {
+      ob.settings.method = n.method;
+      ob.settings.password = n.uuid;
+      if (n.plugin) {
+        const [pluginName, ...pluginRest] = n.plugin.split(';');
+        ob.settings.plugin = pluginName;
+        if (pluginRest.length) ob.settings.pluginOpts = pluginRest.join(';');
+      }
+    }
+    if (n.security === 'reality') {
+      ob.streamSettings.realitySettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', publicKey: n.pbk, shortId: n.sid, spiderX: n.spx };
+    } else if (n.security === 'tls') {
+      ob.streamSettings.tlsSettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', alpn: n.alpn && n.alpn.length ? n.alpn : ['http/1.1'] };
+    }
+    if (n.network === 'ws') ob.streamSettings.wsSettings = { headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
+    else if (n.network === 'grpc') ob.streamSettings.grpcSettings = { serviceName: n.serviceName || 'grpc' };
+    else if (n.network === 'xhttp') {
+      ob.streamSettings.xhttpSettings = { path: n.path || '/', host: n.host || n.sni || n.address };
+      if (n.mode) ob.streamSettings.xhttpSettings.mode = n.mode;
+      if (n.extra) { try { ob.streamSettings.xhttpSettings.extra = JSON.parse(n.extra); } catch (e) {} }
+    } else if (n.network === 'httpupgrade') ob.streamSettings.httpupgradeSettings = { path: n.path || '/', host: n.host || n.sni || n.address };
+    else if (n.network === 'h2' || n.network === 'http') ob.streamSettings.httpSettings = { path: n.path || '/', host: [n.host || n.sni || n.address] };
+    else if (n.network === 'kcp') ob.streamSettings.kcpSettings = { header: { type: n.headerType || 'none' } };
     return ob;
   });
 
@@ -1544,15 +1580,15 @@ function buildXray(list, s) {
 }
 
 const SING_RULE_SETS = {
-  ads: { tag: 'geosite-category-ads-all', type: 'remote', format: 'source', url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-sets/geosite-category-ads-all.srs' },
+  ads: { tag: 'geosite-category-ads-all', type: 'remote', format: 'binary', url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-sets/geosite-category-ads-all.srs' },
   ir: { tag: 'geoip-ir', type: 'remote', format: 'binary', url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-sets/geoip-ir.srs' },
-  irSite: { tag: 'geosite-ir', type: 'remote', format: 'source', url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-sets/geosite-ir.srs' }
+  irSite: { tag: 'geosite-ir', type: 'remote', format: 'binary', url: 'https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-sets/geosite-ir.srs' }
 };
 
 function buildSingBox(list, s) {
   const tags = list.map((n, i) => s.prefix + (i + 1));
   const cleanIp = s.perf.cleanIp;
-  const addr = (n) => cleanIp || n.address;
+  const addr = (n) => (cleanIp && n.security === 'tls' && ['ws','httpupgrade','xhttp','h2','http'].includes(n.network) ? cleanIp : n.address);
   const sniOf = (n) => n.sni || n.host || n.address;
 
   const outbounds = list.map((n, i) => {
@@ -1560,7 +1596,7 @@ function buildSingBox(list, s) {
     if (s.perf.tfo) ob.tcp_fast_open = true;
     if (s.perf.mptcp) ob.tcp_multi_path = true;
     if (n.proto === 'vless' || n.proto === 'vmess') ob.uuid = n.uuid;
-    if (n.proto === 'vmess') ob.security = 'auto';
+    if (n.proto === 'vmess') { ob.security = n.cipher || 'auto'; ob.alter_id = n.alterId || 0; }
     if (n.proto === 'trojan') ob.password = n.uuid;
     if (n.proto === 'ss') { ob.method = n.method; ob.password = n.uuid; }
 
@@ -1572,6 +1608,8 @@ function buildSingBox(list, s) {
     }
     if (n.network === 'ws') ob.transport = { type: 'ws', path: n.path || '/', headers: { Host: n.host || n.sni || n.address } };
     else if (n.network === 'grpc') ob.transport = { type: 'grpc', service_name: n.serviceName || 'grpc' };
+    else if (n.network === 'httpupgrade') ob.transport = { type: 'httpupgrade', path: n.path || '/', host: n.host || n.sni || n.address };
+    else if (n.network === 'h2' || n.network === 'http') ob.transport = { type: 'http', path: n.path || '/', host: [n.host || n.sni || n.address] };
     return ob;
   });
 
@@ -1595,7 +1633,7 @@ function buildSingBox(list, s) {
       { type: 'http', tag: 'http-in', listen: '127.0.0.1', listen_port: s.inbound.httpPort }
     ],
     outbounds: outbounds.concat([
-      { type: 'urltest', tag: 'auto', outbounds: tags, url: s.obs.probe, interval: s.obs.intervalSec },
+      { type: 'urltest', tag: 'auto', outbounds: tags, url: s.obs.probe, interval: s.obs.interval },
       { type: 'direct', tag: 'direct' },
       { type: 'block', tag: 'block' }
     ]),
@@ -1606,14 +1644,12 @@ function buildSingBox(list, s) {
   if (ruleSets.length) cfg.route.rule_set = ruleSets;
   if (!s.obs.enabled) {
     cfg.outbounds = cfg.outbounds.filter((o) => o.type !== 'urltest');
-    cfg.route.final = 'direct';
-    cfg.route.rules = cfg.route.rules.filter((r) => r.outbound !== 'direct' || r.protocol === 'dns');
-    if (tags.length) cfg.route.rules.push({ outbound: tags[0] });
+    cfg.route.final = tags[0] || 'direct';
   }
   return cfg;
 }
 
-const yq = (v) => '"' + String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+const yq = (v) => '"' + String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\u0000-\u001f\u007f]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '"';
 
 function buildClash(list, s) {
   const L = [];
@@ -1626,7 +1662,7 @@ function buildClash(list, s) {
   p('proxies:');
 
   const cleanIp = s.perf.cleanIp;
-  const addr = (n) => cleanIp || n.address;
+  const addr = (n) => (cleanIp && n.security === 'tls' && ['ws','httpupgrade','xhttp','h2','http'].includes(n.network) ? cleanIp : n.address);
   const sniOf = (n) => n.sni || n.host || n.address;
 
   list.forEach((n, i) => {
@@ -1642,16 +1678,17 @@ function buildClash(list, s) {
     if (n.proto === 'ss') { p('    cipher: ' + yq(n.method)); p('    password: ' + yq(n.uuid)); }
     else if (n.proto === 'trojan') { p('    password: ' + yq(n.uuid)); }
     else { p('    uuid: ' + yq(n.uuid)); }
-    if (n.proto === 'vmess') { p('    alterId: 0'); p('    cipher: ' + yq('auto')); }
+    if (n.proto === 'vmess') { p('    alterId: ' + (n.alterId || 0)); p('    cipher: ' + yq(n.cipher || 'auto')); }
 
-    if (n.proto === 'vless') {
-      p('    network: ' + (n.network === 'grpc' ? 'grpc' : (n.network === 'ws' ? 'ws' : 'tcp')));
+    if (n.proto !== 'ss') {
+      p('    network: ' + (['grpc','ws','xhttp','h2','httpupgrade'].includes(n.network) ? n.network : 'tcp'));
       if (n.flow) p('    flow: ' + yq(n.flow));
       if (n.fp) p('    client-fingerprint: ' + yq(n.fp));
+      if (n.alpn && n.alpn.length) p('    alpn:\n' + n.alpn.map((a) => '      - ' + yq(a)).join('\n'));
     }
     if (n.security === 'tls' || n.security === 'reality') {
       p('    tls: true');
-      p('    servername: ' + yq(sniOf(n)));
+      p('    ' + (n.proto === 'trojan' ? 'sni' : 'servername') + ': ' + yq(sniOf(n)));
       if (s.allowInsecure) p('    skip-cert-verify: true');
       if (n.security === 'reality') {
         p('    reality-opts:\n      public-key: ' + yq(n.pbk) + (n.sid ? '\n      short-id: ' + yq(n.sid) : ''));
@@ -1752,7 +1789,7 @@ function generate(opts) {
     else outStr = encodeBase64Safe(list.map((n) => n.raw).join('\n'));
 
     textCache[curFmt] = outStr;
-    $('prettyOut').innerHTML = syntaxHighlight(outStr, curFmt);
+    $('prettyOut').innerHTML = outStr.length > 300000 ? escHtml(outStr) : syntaxHighlight(outStr, curFmt);
     $('plainOut').value = outStr;
     renderDiff();
     clearOutputStale();
@@ -1967,7 +2004,7 @@ async function testDnsPings() {
     const opt = $('dnsPreset').querySelector('option[value="' + key + '"]');
     const start = Date.now();
     try {
-      await fetchWithTimeout(DNS_TEST_URLS[key] + '?t=' + start, 3500);
+      await fetch(DNS_TEST_URLS[key] + '?t=' + start, { mode: 'no-cors', cache: 'no-store' });
       const ping = Date.now() - start;
       if (opt) opt.textContent = DNS_BASE_LABEL[key] + ' — ' + (ping < 150 ? '🟢' : ping < 300 ? '🟡' : '🟠') + ' ' + ping + 'ms';
     } catch (e) {
@@ -1994,7 +2031,8 @@ const isTlsNode = (n) => n.security === 'tls' || n.security === 'reality';
 const nodeKey = (n) => n.address + ':' + n.port;
 
 function probeUrl(n) {
-  return (isTlsNode(n) ? 'wss://' : 'ws://') + n.address + ':' + n.port + (n.path || '/');
+  const host = n.address.includes(':') && !n.address.startsWith('[') ? '[' + n.address + ']' : n.address;
+  return (isTlsNode(n) ? 'wss://' : 'ws://') + host + ':' + n.port + (n.path || '/');
 }
 
 /* از صفحه HTTPS مرورگر اجازه ws:// نمی‌دهد (mixed content) */
@@ -2173,6 +2211,16 @@ function wireEvents() {
     markOutputStale();
   });
 
+  document.querySelectorAll('.left-col select, .left-col input').forEach((el) => {
+    el.addEventListener('change', () => { if (nodes.length) markOutputStale(); document.querySelectorAll('[data-tpl]').forEach((b) => b.setAttribute('aria-pressed', 'false')); });
+    el.addEventListener('input', () => { if (nodes.length) markOutputStale(); });
+  });
+  document.querySelector('.tabs').addEventListener('keydown', (e) => {
+    if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+    const idx = TABS.findIndex((t) => t.key === curTab);
+    const next = TABS[(idx + (e.key === 'ArrowLeft' ? 1 : TABS.length - 1)) % TABS.length];
+    setTab(next.key); $(next.btn).focus();
+  });
   const list = $('nodeList');
   list.addEventListener('click', (e) => {
     const card = e.target.closest('.node-card');
