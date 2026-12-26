@@ -456,7 +456,7 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
                   </select>
                 </label>
                 <label class="fld">فاصله زمانی تست
-                  <select id="obsInterval"><option value="1m">۱ دقیقه</option><option value="3m" selected>۳ دقیقه</option><option value="5m">۵ دقیقه</option></select>
+                  <select id="obsInterval"><option value="15s" selected>۱۵ ثانیه</option><option value="1m">۱ دقیقه</option><option value="3m">۳ دقیقه</option><option value="5m">۵ دقیقه</option></select>
                 </label>
               </div>
             </div>
@@ -862,7 +862,7 @@ function parseNodeLine(line) {
         flow: p.get('flow') || '',
         pbk: p.get('pbk') || '', sid: p.get('sid') || '', spx: p.get('spx') || '',
         serviceName: p.get('serviceName') || '', encryption: p.get('encryption') || 'none', headerType: p.get('headerType') || '', mode: p.get('mode') || '', extra: p.get('extra') || '', insecure: /^(1|true)$/i.test(p.get('allowInsecure') || p.get('insecure') || ''),
-        remark: decodeUriPart(u.hash.slice(1))
+        params: Object.fromEntries(p.entries()), remark: decodeUriPart(u.hash.slice(1))
       };
     }
 
@@ -883,7 +883,7 @@ function parseNodeLine(line) {
         path: json.path || '/',
         fp: json.fp || 'chrome', alterId: parseInt(json.aid, 10) || 0, cipher: json.scy || 'auto', headerType: json.type || '', serviceName: (json.net === 'grpc' ? (json.path || '') : ''), insecure: !!json.allowInsecure,
         alpn: String(json.alpn || '').split(',').map((x) => x.trim()).filter(Boolean),
-        remark: json.ps || ''
+        rawJson: json, remark: json.ps || ''
       };
     }
 
@@ -900,7 +900,7 @@ function parseNodeLine(line) {
         sni: p.get('sni') || u.hostname,
         path: p.get('path') || '/',
         host: p.get('host') || '', serviceName: p.get('serviceName') || '', fp: p.get('fp') || 'chrome', alpn: (p.get('alpn') || '').split(',').map((x) => x.trim()).filter(Boolean), insecure: /^(1|true)$/i.test(p.get('allowInsecure') || p.get('insecure') || ''),
-        remark: decodeUriPart(u.hash.slice(1))
+        params: Object.fromEntries(p.entries()), remark: decodeUriPart(u.hash.slice(1))
       };
     }
 
@@ -1493,7 +1493,8 @@ function buildXray(list, s) {
     rules.push({ type: 'field', ip: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'], outboundTag: 'direct' });
   }
   if (s.routing.directIR) rules.push({ type: 'field', domain: ['domain:ir'], outboundTag: 'direct' });
-  rules.push({ type: 'field', network: 'tcp,udp', balancerTag: 'proxy-round' });
+  if (s.obs.enabled) rules.push({ type: 'field', network: 'tcp,udp', balancerTag: 'proxy-round' });
+  else if (list.length) rules.push({ type: 'field', network: 'tcp,udp', outboundTag: s.prefix + '1' });
 
   const primaryDns = s.dns[0] || '1.1.1.1';
   const cleanIp = s.perf.cleanIp;
@@ -1543,12 +1544,22 @@ function buildXray(list, s) {
       }
     }
     if (n.security === 'reality') {
-      ob.streamSettings.realitySettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', publicKey: n.pbk, shortId: n.sid, spiderX: n.spx };
+      ob.streamSettings.realitySettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', publicKey: n.pbk };
+      if (n.sid) ob.streamSettings.realitySettings.shortId = n.sid;
+      if (n.spx) ob.streamSettings.realitySettings.spiderX = n.spx;
     } else if (n.security === 'tls') {
-      ob.streamSettings.tlsSettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome', alpn: n.alpn && n.alpn.length ? n.alpn : ['http/1.1'] };
+      ob.streamSettings.tlsSettings = { show: false, serverName: sniOf(n), fingerprint: n.fp || 'chrome' };
+      if (n.alpn && n.alpn.length) ob.streamSettings.tlsSettings.alpn = n.alpn;
     }
-    if (n.network === 'ws') ob.streamSettings.wsSettings = { headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
-    else if (n.network === 'grpc') ob.streamSettings.grpcSettings = { serviceName: n.serviceName || 'grpc' };
+    if (n.network === 'ws') ob.streamSettings.wsSettings = { host: n.host || n.sni || n.address, headers: { Host: n.host || n.sni || n.address }, path: n.path || '/' };
+    else if (n.network === 'grpc') {
+      ob.streamSettings.grpcSettings = { serviceName: n.serviceName || 'grpc' };
+      if (n.params && n.params.authority) ob.streamSettings.grpcSettings.authority = n.params.authority;
+      if (n.params && /^(1|true)$/i.test(n.params.multiMode || '')) ob.streamSettings.grpcSettings.multiMode = true;
+    }
+    else if (n.network === 'tcp' && n.headerType === 'http') {
+      ob.streamSettings.tcpSettings = { header: { type: 'http', request: { version: '1.1', method: 'GET', path: [n.path || '/'], headers: { Host: [n.host || n.sni || n.address], 'User-Agent': ['Mozilla/5.0'], Accept: ['*/*'] } } } };
+    }
     else if (n.network === 'xhttp') {
       ob.streamSettings.xhttpSettings = { path: n.path || '/', host: n.host || n.sni || n.address };
       if (n.mode) ob.streamSettings.xhttpSettings.mode = n.mode;
@@ -1556,6 +1567,7 @@ function buildXray(list, s) {
     } else if (n.network === 'httpupgrade') ob.streamSettings.httpupgradeSettings = { path: n.path || '/', host: n.host || n.sni || n.address };
     else if (n.network === 'h2' || n.network === 'http') ob.streamSettings.httpSettings = { path: n.path || '/', host: [n.host || n.sni || n.address] };
     else if (n.network === 'kcp') ob.streamSettings.kcpSettings = { header: { type: n.headerType || 'none' } };
+      if (n.params && n.params.seed) ob.streamSettings.kcpSettings.seed = n.params.seed;
     return ob;
   });
 
