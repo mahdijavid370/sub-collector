@@ -480,16 +480,16 @@ header.site-head,.card,.tpl-bar{border-radius:20px}
             <summary>🚀 بهینه‌سازی سرعت اتصال</summary>
             <div class="acc-body">
               <div class="setting-row">
-                <label class="opt"><span class="switch"><input type="checkbox" id="swTfo" checked><span class="slider"></span></span>TCP Fast Open (یک رفت‌وبرگشت کمتر)</label>
-                <label class="opt"><span class="switch"><input type="checkbox" id="swMptcp" checked><span class="slider"></span></span>MPTCP (ترکیب وای‌فای + دیتا)</label>
+                <label class="opt"><span class="switch"><input type="checkbox" id="swTfo"><span class="slider"></span></span>TCP Fast Open (یک رفت‌وبرگشت کمتر)</label>
+                <label class="opt"><span class="switch"><input type="checkbox" id="swMptcp"><span class="slider"></span></span>MPTCP (ترکیب وای‌فای + دیتا)</label>
               </div>
               <div class="setting-row" style="margin-top:10px;">
-                <label class="opt"><span class="switch"><input type="checkbox" id="swKeepAlive" checked><span class="slider"></span></span>Keep-Alive (جلوگیری از قطع شدن)</label>
+                <label class="opt"><span class="switch"><input type="checkbox" id="swKeepAlive"><span class="slider"></span></span>Keep-Alive (جلوگیری از قطع شدن)</label>
                 <label class="fld">بافر هر اتصال
                   <select id="bufferSel">
-                    <option value="0">پیش‌فرض Xray</option>
+                    <option value="0" selected>پیش‌فرض Xray</option>
                     <option value="2048">۲ مگابایت</option>
-                    <option value="4096" selected>۴ مگابایت</option>
+                    <option value="4096">۴ مگابایت</option>
                     <option value="8192">۸ مگابایت</option>
                   </select>
                 </label>
@@ -1488,24 +1488,12 @@ function normalizeCleanIp(value) {
 
 function buildXray(list, s) {
   const rules = [];
-  if (s.routing.blockQuic) rules.push({ network: 'udp', outboundTag: 'block', port: '443', type: 'field' });
-  /* رفع باگ: کلید «مسدودسازی تبلیغات» در خروجی Xray هیچ اثری نداشت */
-  if (s.routing.blockAds) rules.push({ domain: ['geosite:category-ads-all'], outboundTag: 'block', type: 'field' });
-  rules.push({ balancerTag: 'proxy-round', domain: ['geosite:google'], type: 'field' });
-
+  if (s.routing.blockQuic) rules.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
   if (s.routing.directPrivate) {
-    rules.push({ ip: ['geoip:private'], outboundTag: 'direct', type: 'field' });
-    rules.push({ domain: ['geosite:private'], outboundTag: 'direct', type: 'field' });
+    rules.push({ type: 'field', ip: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'], outboundTag: 'direct' });
   }
-  if (s.routing.directIR) {
-    rules.push({ ip: ['geoip:cn', 'geoip:ir'], outboundTag: 'direct', type: 'field' });
-    /* رفع باگ: فقط geoip:ir بود و دامنه‌های ایرانی direct نمی‌شدند */
-    rules.push({ domain: ['geosite:cn', 'geosite:ir'], outboundTag: 'direct', type: 'field' });
-  }
-
-  rules.push({ inboundTag: ['domestic-dns'], outboundTag: 'direct', type: 'field' });
-  rules.push({ balancerTag: 'proxy-round', inboundTag: ['dns-module'], type: 'field' });
-  rules.push({ balancerTag: 'proxy-round', network: 'tcp,udp', type: 'field' });
+  if (s.routing.directIR) rules.push({ type: 'field', domain: ['domain:ir'], outboundTag: 'direct' });
+  rules.push({ type: 'field', network: 'tcp,udp', balancerTag: 'proxy-round' });
 
   const primaryDns = s.dns[0] || '1.1.1.1';
   const cleanIp = s.perf.cleanIp;
@@ -1527,7 +1515,7 @@ function buildXray(list, s) {
   const outbounds = list.map((n, i) => {
     const ob = {
       protocol: n.proto,
-      settings: { address: addr(n), port: n.port },
+      settings: { address: addr(n), port: n.port, level: 8 },
       streamSettings: { network: n.network || 'tcp', security: n.security || 'none' },
       tag: s.prefix + (i + 1)
     };
@@ -1571,37 +1559,24 @@ function buildXray(list, s) {
     return ob;
   });
 
-  const dnsHosts = {
-    'domain:googleapis.cn': 'googleapis.com',
-    'dns.alidns.com': ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1'],
-    'one.one.one.one': ['1.1.1.1', '1.0.0.1', '2606:4700:4700::1111', '2606:4700:4700::1001'],
-    'dns.cloudflare.com': ['104.16.132.229', '104.16.133.229', '2606:4700::6810:84e5', '2606:4700::6810:85e5'],
-    'dns.google': ['8.8.8.8', '8.8.4.4', '2001:4860:4860::8888', '2001:4860:4860::8844']
-  };
-
   const cfg = {
-    dns: {
-      hosts: dnsHosts,
-      servers: [
-        { address: primaryDns, domains: ['geosite:google'] },
-        { address: '223.5.5.5', domains: ['domain:alidns.com', 'domain:doh.pub', 'domain:dot.pub', 'geosite:cn'], expectIPs: ['geoip:cn'], skipFallback: true, tag: 'domestic-dns' },
-        primaryDns
-      ],
-      tag: 'dns-module'
-    },
-    inbounds: [
-      { listen: '127.0.0.1', port: s.inbound.socksPort, protocol: 'socks', settings: { auth: 'noauth', udp: true, userLevel: 8 }, sniffing: { destOverride: ['http', 'tls'], enabled: true, routeOnly: false }, tag: 'socks' },
-      { listen: '127.0.0.1', port: s.inbound.httpPort, protocol: 'http', tag: 'http-in' }
-    ],
+    remarks: 'V⇢X Config',
     log: { loglevel: 'warning' },
-    observatory: { enableConcurrency: true, probeInterval: s.obs.interval, probeUrl: s.obs.probe, subjectSelector: [s.prefix] },
+    inbounds: [
+      { tag: 'socks-in', listen: '127.0.0.1', port: s.inbound.socksPort, protocol: 'socks', settings: { auth: 'noauth', udp: true, userLevel: 8 }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } },
+      { tag: 'http-in', listen: '127.0.0.1', port: s.inbound.httpPort, protocol: 'http', settings: { userLevel: 8 }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } }
+    ],
     outbounds: outbounds.concat([
       { protocol: 'freedom', settings: { domainStrategy: 'UseIP' }, tag: 'direct' },
       { protocol: 'blackhole', settings: { response: { type: 'http' } }, tag: 'block' }
     ]),
+    observatory: { subjectSelector: [s.prefix], probeURL: s.obs.probe, probeInterval: s.obs.interval, enableConcurrency: true },
+    routing: {
+      domainStrategy: 'AsIs',
+      balancers: [{ tag: 'proxy-round', selector: [s.prefix], fallbackTag: outbounds.length ? outbounds[0].tag : 'direct', strategy: { type: s.obs.strategy } }],
+      rules
+    },
     policy: { levels: { '8': levelPolicy }, system: { statsOutboundDownlink: true, statsOutboundUplink: true } },
-    remarks: 'V⇢X Config',
-    routing: { balancers: [{ selector: [s.prefix], strategy: { type: s.obs.strategy }, tag: 'proxy-round' }], domainStrategy: 'AsIs', rules },
     stats: {}
   };
 
